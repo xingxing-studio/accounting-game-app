@@ -1,35 +1,64 @@
-name: Deploy to GitHub Pages
-
+name: Personal study web deployment
 on:
-  push:
-    branches: [master]
-
+  workflow_dispatch:
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
 concurrency:
-  group: "pages"
+  group: personal-study-pages
   cancel-in-progress: false
-
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: npm
-      - run: npm install --legacy-peer-deps
+          node-version: 22
+      - run: npm ci --legacy-peer-deps
+      - run: npm run test
       - run: npm run build
+      - name: Preserve upstream license and attribution
+        run: |
+          cp LICENSE dist/LICENSE
+          printf '%s\n' 'Unofficial personal-study build of https://github.com/dzy11650/accounting-game-app ; original author and copyright retained.' > dist/SOURCE.txt
+      - name: Verify browser startup with mobile WebKit
+        run: |
+          npm install --no-save --package-lock=false --legacy-peer-deps playwright@1.56.1
+          npx playwright install --with-deps webkit
+          npm run preview -- --host 127.0.0.1 > /tmp/accounting-preview.log 2>&1 &
+          node --input-type=module <<'JS'
+          import { webkit, devices } from 'playwright';
+          const url='http://127.0.0.1:4173/accounting-game-app/';
+          for(let i=0;i<30;i++){try{if((await fetch(url)).ok)break;}catch{} await new Promise(r=>setTimeout(r,1000));}
+          const browser=await webkit.launch();
+          const page=await browser.newPage({...devices['iPhone 14']});
+          const errors=[];
+          page.on('pageerror',e=>errors.push(String(e)));
+          page.on('requestfailed',r=>errors.push(r.url()+': '+r.failure()?.errorText));
+          const response=await page.goto(url,{waitUntil:'networkidle'});
+          if(!response?.ok()) throw new Error('HTTP startup failure');
+          await page.locator('.app-shell').waitFor({timeout:15000});
+          const body=await page.locator('body').innerText();
+          if(errors.length || body.includes('启动出错') || !body.includes('会计小当家')) throw new Error(JSON.stringify({errors,body}));
+          console.log('Mobile WebKit startup passed');
+          await browser.close();
+          JS
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: ./dist
+          path: dist
+          retention-days: 1
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
